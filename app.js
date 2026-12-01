@@ -377,17 +377,25 @@
     </div>`;
   }
 
-  // 單字卡（複習 + 新字）
+  // 單字卡（複習 + 新字）：看中文 → 選冠詞 + 填寫德文單字
   let session = null;
+  const newSession = (queue) => ({ queue, done: 0, total: queue.length, stage: null, art: "", answer: null, hinted: false });
   views.learn = () => {
     const v = $("#view");
     if (!vocab.length) { v.innerHTML = emptyVocabHTML(); bindEmpty(); return; }
-    if (!session || !session.queue.length) {
-      const queue = [...dueList().map((w) => w.id), ...newList().map((w) => w.id)];
-      session = { queue, done: 0, total: queue.length, flipped: false, reverse: false };
-    }
+    if (!session || !session.queue.length) session = newSession([...dueList().map((w) => w.id), ...newList().map((w) => w.id)]);
     renderCard();
   };
+  // 比對答案：大小寫、ä/ae 寫法不同仍算對，但會提醒
+  function checkSpelling(given, target) {
+    const clean = (x) => x.trim().replace(/\s+/g, " ");
+    const alt = (x) => clean(x).toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
+    const g = clean(given), t = clean(target);
+    if (g === t) return { ok: true, note: "" };
+    if (g.toLowerCase() === t.toLowerCase()) return { ok: true, note: "注意大小寫" + (/^[A-ZÄÖÜ]/.test(t) ? "（名詞字首要大寫）" : "") };
+    if (alt(g) === alt(t)) return { ok: true, note: "變音字母請用 ä ö ü ß 書寫" };
+    return { ok: false, note: "" };
+  }
   function renderCard() {
     const v = $("#view");
     if (!session.queue.length) {
@@ -401,8 +409,7 @@
         </div></div>`;
       const m = $("#moreNew");
       if (m) m.onclick = () => {
-        const ids = activeVocab().filter((w) => !progress[w.id]).slice(0, settings.dailyNew).map((w) => w.id);
-        session = { queue: ids, done: 0, total: ids.length, flipped: false, reverse: session.reverse };
+        session = newSession(activeVocab().filter((w) => !progress[w.id]).slice(0, settings.dailyNew).map((w) => w.id));
         renderCard();
       };
       $("#toQuiz").onclick = () => go("quiz");
@@ -410,41 +417,100 @@
     }
     const w = byId(session.queue[0]);
     if (!w) { session.queue.shift(); return renderCard(); }
-    const p = getP(w.id);
-    const isNew = !p;
-    const front = session.reverse
-      ? `<div class="zh" style="font-size:1.6rem">${esc(w.zh)}</div>`
-      : `<div class="de">${fullHTML(w)}</div>`;
-    v.innerHTML = `
+    const isNew = !getP(w.id);
+    if (!session.stage) { session.stage = isNew ? "intro" : "ask"; session.art = ""; session.answer = null; session.hinted = false; }
+    const head = `
       <div class="row" style="margin-bottom:10px">
-        <span class="muted">${isNew ? "🆕 新單字" : "🔁 複習"}・剩 ${session.queue.length}</span>
-        <span class="spacer"></span>
-        <button class="btn small" id="flipMode">${session.reverse ? "中 → 德" : "德 → 中"}</button>
+        <span class="muted">${session.stage === "intro" ? "🆕 新單字：先記住它" : isNew ? "🆕 新單字：換你寫寫看" : "🔁 複習"}</span>
+        <span class="spacer"></span><span class="muted">剩 ${session.queue.length}</span>
       </div>
-      <div class="progress" style="margin-bottom:12px"><div style="width:${session.total ? (session.done / (session.done + session.queue.length)) * 100 : 0}%"></div></div>
-      <div class="card flash" id="flash">
-        ${session.flipped ? `<div class="back">${wordDetailHTML(w)}</div>` : `${front}<div class="hint muted">點一下翻面</div>`}
-      </div>
-      ${session.flipped ? `<div class="rate">
-        <button class="btn r-again" data-g="0">忘記<small>${intervalLabel(w.id, 0)}</small></button>
-        <button class="btn" data-g="1">困難<small>${intervalLabel(w.id, 1)}</small></button>
-        <button class="btn r-good" data-g="2">記得<small>${intervalLabel(w.id, 2)}</small></button>
-        <button class="btn" data-g="3">簡單<small>${intervalLabel(w.id, 3)}</small></button>
-      </div>` : `<button class="btn primary block" id="showAns">顯示答案</button>`}`;
-    const flip = () => { if (!session.flipped) { session.flipped = true; renderCard(); if (settings.autoSpeak) speak(full(w)); } };
-    $("#flash").onclick = (e) => { if (!e.target.closest("button")) flip(); };
-    const sa = $("#showAns"); if (sa) sa.onclick = flip;
-    $("#flipMode").onclick = () => { session.reverse = !session.reverse; session.flipped = false; renderCard(); };
-    $$("[data-g]").forEach((b) => (b.onclick = () => {
-      const g = +b.dataset.g;
+      <div class="progress" style="margin-bottom:12px"><div style="width:${(session.done / (session.done + session.queue.length)) * 100}%"></div></div>`;
+
+    const advance = (g) => {
       schedule(w.id, g);
       session.queue.shift();
-      if (g === 0) session.queue.splice(Math.min(3, session.queue.length), 0, w.id); // 稍後再出現
+      if (g === 0) session.queue.splice(Math.min(3, session.queue.length), 0, w.id); // 答錯：稍後再考一次
       else session.done++;
-      session.flipped = false;
+      session.stage = null;
       renderCard();
-    }));
-    if (!session.flipped && !session.reverse && settings.autoSpeak) speak(full(w));
+    };
+
+    // 1) 新單字：先看一次完整資料
+    if (session.stage === "intro") {
+      v.innerHTML = head + `<div class="card">${wordDetailHTML(w)}</div>
+        <button class="btn primary block" id="toAsk">記住了，開始填空 ➜</button>`;
+      $("#toAsk").onclick = () => { session.stage = "ask"; renderCard(); };
+      if (settings.autoSpeak) speak(full(w));
+      return;
+    }
+
+    // 2) 看中文，選冠詞 + 填單字
+    if (session.stage === "ask") {
+      v.innerHTML = head + `
+        <div class="card">
+          <div class="row"><div class="spacer">${[w.pos, w.level].filter(Boolean).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>${favBtn(w)}</div>
+          <div class="q-prompt" style="margin:14px 0">${esc(w.zh)}</div>
+          ${w.article ? `<p class="muted" style="text-align:center;margin-top:-6px">選擇冠詞</p>
+            <div class="articles" style="margin-bottom:12px">${["der", "die", "das"].map((a) => `<button class="option art-${a}" data-pick="${a}">${a}</button>`).join("")}</div>` : ""}
+          <input type="text" id="cardIn" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+            placeholder="${w.article ? "填入名詞（例：Tisch）" : "填入德文單字"}">
+          <div class="umlauts">${["ä", "ö", "ü", "ß", "Ä", "Ö", "Ü"].map((c) => `<button class="btn" data-ch="${c}">${c}</button>`).join("")}</div>
+          <div class="row"><button class="btn" id="hintBtn">提示</button><button class="btn" id="dunno">不知道</button>
+            <span class="spacer"></span><button class="btn primary" id="checkBtn">確認</button></div>
+        </div>`;
+      const inp = $("#cardIn");
+      const pick = (a) => { session.art = a; $$("[data-pick]").forEach((b) => b.classList.toggle("picked", b.dataset.pick === a)); };
+      $$("[data-pick]").forEach((b) => (b.onclick = () => { pick(b.dataset.pick); inp.focus(); }));
+      $$("[data-ch]").forEach((b) => (b.onclick = () => {
+        const st = inp.selectionStart ?? inp.value.length;
+        inp.value = inp.value.slice(0, st) + b.dataset.ch + inp.value.slice(inp.selectionEnd ?? st);
+        inp.focus(); inp.setSelectionRange(st + 1, st + 1);
+      }));
+      let hintN = 0;
+      $("#hintBtn").onclick = () => { hintN = Math.min(w.de.length, hintN + 1); inp.value = w.de.slice(0, hintN); session.hinted = true; inp.focus(); };
+      const check = (giveUp) => {
+        let given = inp.value.trim(), art = session.art;
+        const m = given.match(/^(der|die|das)\s+(.+)$/i); // 也接受直接打「der Tisch」
+        if (m) { if (!art) art = m[1].toLowerCase(); given = m[2]; }
+        const sp = giveUp ? { ok: false, note: "" } : checkSpelling(given, w.de);
+        const artOk = !giveUp && (!w.article || art === w.article);
+        session.answer = { given, art, wordOk: sp.ok, artOk, note: sp.note, giveUp, ok: sp.ok && artOk };
+        session.stage = "result";
+        renderCard();
+      };
+      $("#checkBtn").onclick = () => {
+        if (!inp.value.trim()) { toast("請先填入單字"); inp.focus(); return; }
+        if (w.article && !session.art && !/^(der|die|das)\s/i.test(inp.value.trim())) { toast("別忘了選冠詞"); return; }
+        check(false);
+      };
+      $("#dunno").onclick = () => check(true);
+      inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#checkBtn").click(); } });
+      inp.focus();
+      return;
+    }
+
+    // 3) 對答案
+    const a = session.answer;
+    const mark = (ok) => (ok ? "✅" : "❌");
+    const yours = a.giveUp ? "" : `<div class="muted" style="margin-top:6px">你的答案：${w.article ? `${mark(a.artOk)} <b>${esc(a.art || "（未選冠詞）")}</b>　` : ""}${mark(a.wordOk)} <b>${esc(a.given)}</b></div>`;
+    const title = a.ok ? "答對了！" : a.giveUp ? "沒關係，記下來" : !a.wordOk && !a.artOk ? "冠詞和單字都錯了" : !a.wordOk ? "單字拼錯了" : "冠詞錯了";
+    const hintNote = a.ok && session.hinted ? "有用提示，建議選「困難」" : "";
+    v.innerHTML = head + `
+      <div class="feedback ${a.ok ? "ok" : "no"}" style="margin:0 0 12px">
+        <b>${title}</b>
+        ${a.ok && (a.note || hintNote) ? `<div class="muted">${esc([a.note, hintNote].filter(Boolean).join("；"))}</div>` : ""}${yours}
+      </div>
+      <div class="card">${wordDetailHTML(w)}</div>
+      ${a.ok ? `<div class="rate" style="grid-template-columns:repeat(3,1fr)">
+          <button class="btn" data-g="1">困難<small>${intervalLabel(w.id, 1)}</small></button>
+          <button class="btn r-good" data-g="2">記得<small>${intervalLabel(w.id, 2)}</small></button>
+          <button class="btn" data-g="3">簡單<small>${intervalLabel(w.id, 3)}</small></button>
+        </div>`
+        : `<div style="display:grid;gap:8px">
+          <button class="btn primary block" data-g="0">繼續（稍後再考一次）</button>
+          ${a.artOk && !a.wordOk && !a.giveUp ? `<button class="btn block" data-g="1">算我對（只是打錯字）</button>` : ""}</div>`}`;
+    $$("[data-g]").forEach((b) => (b.onclick = () => advance(+b.dataset.g)));
+    if (settings.autoSpeak) speak(full(w));
   }
 
   // 測驗
@@ -801,11 +867,13 @@ gehen	走；去	Wir gehen nach Hause.	我們回家。"></textarea>
     };
   };
 
-  // 鍵盤快捷鍵（電腦版）：空白鍵翻卡、1-4 評分
+  // 鍵盤快捷鍵（電腦版）：Enter 繼續；對答案時 1-3 評分
   document.addEventListener("keydown", (e) => {
     if (currentTab !== "learn" || !session || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-    if (e.key === " ") { e.preventDefault(); $("#showAns")?.click(); }
-    if (session.flipped && /^[1-4]$/.test(e.key)) $(`[data-g="${+e.key - 1}"]`)?.click();
+    if (e.key === "Enter" && session.stage === "intro") { e.preventDefault(); $("#toAsk")?.click(); return; }
+    if (session.stage !== "result") return;
+    if (e.key === "Enter") { e.preventDefault(); (session.answer.ok ? $('[data-g="2"]') : $('[data-g="0"]'))?.click(); }
+    else if (/^[1-3]$/.test(e.key) && session.answer.ok) $(`[data-g="${e.key}"]`)?.click();
   });
 
   // 初始化

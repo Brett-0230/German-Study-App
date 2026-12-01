@@ -137,6 +137,7 @@ main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .q-prompt { font-size: 1.6rem; font-weight: 700; text-align: center; margin: 10px 0 18px; }
 .articles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .articles .option { text-align: center; font-size: 1.3rem; font-weight: 700; }
+.articles .option.picked { background: var(--accent-soft); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .umlauts { display: flex; gap: 6px; margin: 8px 0; }
 .umlauts .btn { flex: 1; padding: 8px 0; }
 input[type=text], input[type=search], input[type=number], select, textarea {
